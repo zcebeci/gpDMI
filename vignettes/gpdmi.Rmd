@@ -1,0 +1,234 @@
+---
+title: "Introduction to gpDMI: Symbolic Dry Matter Intake Prediction"
+author: "Uğur Serbester and Zeynel Cebeci"
+date: "`r format(Sys.Date(), '%Y-%m-%d')`"
+output:
+  rmarkdown::html_vignette:
+    toc: true
+    toc_depth: 3
+vignette: >
+  %\VignetteIndexEntry{Introduction to gpDMI}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(
+  collapse = TRUE,
+  comment = "#>",
+  fig.width = 7.2,
+  fig.height = 5.4,
+  fig.align = "center",
+  warning = FALSE,
+  message = FALSE
+)
+```
+
+## Overview
+
+`gpDMI` implements **Ridge-regularized Multi-Gene Genetic Programming (MGGP)** for symbolic prediction of Dry Matter Intake (DMI) in animal nutrition. Instead of relying on fixed linear formulas or opaque black-box models, `gpDMI` evolves compact, human-readable algebraic equations expressed as linear combinations of nonlinear symbolic sub-trees (genes):
+
+$$\widehat{\text{DMI}}_i = \beta_0 + \sum_{k=1}^{G} \beta_k \, g_k(\mathbf{x}_i)$$
+
+Key features of the package include:
+
+* **High-performance compiled backend:** Native C++14 evolutionary engine linked directly to R's C API (`Rinternals.h`), LAPACK (`dgelsd`) for rank-safe SVD Ridge least squares, and OpenMP multithreading—with zero `Rcpp` dependencies.
+* **Extrapolation safety:** Replaces classical protected division with the smooth **Analytic Quotient** operator, $\text{AQ}(l, r) = l / \sqrt{1 + r^2}$, and shrinks gene weights via $L_2$ Ridge regularization ($\lambda$).
+* **Empirical Bayes breed encoding:** Handles high-cardinality categorical breed indicators with automatic shrinkage toward the grand mean (`encode_breed_eb()`, `apply_breed_eb()`).
+* **Leakage-free validation & benchmarking:** Built-in study-grouped K-Fold cross-validation (`cv_gp_dmi()`) and repeated multi-model benchmarking (`benchmark_dmi_models()`) against classical nutrition equations (CE1–CE5, FMLR, SMLR) and machine learning baselines (PLS, CART, MARS, tuned SVR, Random Forest, XGBoost) with wall-clock runtime profiling.
+
+## Loading the Package and Bundled Dataset
+
+`gpDMI` includes a meta-analytic database of intensive male lamb fattening studies (`scan_msc_database_8_Oct_2026.xlsx`) under `inst/extdata/`.
+
+```{r load-data}
+library(gpDMI)
+library(readxl)
+
+data_path <- system.file("extdata", "scan_msc_database_8_Oct_2026.xlsx",
+                         package = "gpDMI")
+df <- as.data.frame(read_excel(data_path, sheet = "Sheet1"))
+
+cat("Studies (refID):", length(unique(df$refID)),
+    "| Treatment means:", nrow(df),
+    "| Breeds:", length(unique(df$breed)), "\n")
+
+# Proactive pre-fattening predictors (excluding retrospective weights and FCR)
+features <- c("ibw", "ibw075", "adg", "aged", "fattd", "con_level")
+X <- as.matrix(df[, features])
+y <- df$dmi
+groups <- df$refID
+```
+
+## 1. Fitting a Symbolic DMI Model (`gp_fit`)
+
+Use `gp_fit()` to evolve a regularized symbolic DMI equation. The primary tuning parameters are:
+
+* `pop_size`, `n_gen`: Population size and number of evolutionary generations.
+* `n_genes`, `max_depth`: Number of symbolic sub-trees (genes) per individual and initial maximum tree depth.
+* `parsimony`: Complexity penalty per tree node (larger values favor shorter, simpler equations).
+* `lambda`: $L_2$ Ridge penalty applied to non-intercept gene weights (e.g., `lambda = 10.0` for unstandardized lamb nutrition predictors).
+* `n_threads`: Number of OpenMP CPU threads.
+
+```{r fit-model}
+fit <- gp_fit(
+  X         = X,
+  y         = y,
+  pop_size  = 200L,
+  n_gen     = 80L,
+  n_genes   = 3L,
+  max_depth = 2L,
+  parsimony = 1.5,
+  lambda    = 10.0,
+  n_threads = 4L,
+  seed      = 2026L
+)
+
+print(fit)
+```
+
+The returned object of class `"gp_dmi"` stores the symbolic formula string (`fit$expression`), the parsed R expression (`fit$parsed_expr`), gene coefficients (`fit$beta`), training RMSE (`fit$train_rmse`), and generation-by-generation convergence history (`fit$history_rmse`).
+
+## 2. Prediction and Adequacy Metrics (`predict`, `calc_metrics`)
+
+Predictions on new data frames or numeric matrices are generated with the standard S3 `predict()` method, and model adequacy ($R^2$, RMSE, MAE, and Lin's Concordance Correlation Coefficient, CCC) is computed via `calc_metrics()`.
+
+```{r predict-metrics}
+preds <- predict(fit, newdata = X)
+round(calc_metrics(y, preds), 4)
+
+# Example prediction for a hypothetical lamb cohort
+new_lambs <- data.frame(
+  ibw       = c(20, 25, 30),
+  ibw075    = c(20, 25, 30)^0.75,
+  adg       = c(220, 250, 280),
+  aged      = c(75, 90, 105),
+  fattd     = c(60, 70, 70),
+  con_level = c(80, 80, 85)
+)
+data.frame(new_lambs[, c("ibw", "adg", "fattd")],
+           Predicted_DMI_g_day = round(predict(fit, newdata = new_lambs), 1))
+```
+
+## 3. Diagnostic Plots (`plot`, `plot_dmi_diagnostics`)
+
+Calling `plot()` on a `"gp_dmi"` object with `X` and `y` renders a 2×2 diagnostic panel: Observed vs. Predicted (with 1:1 identity and fitted regression line), Residuals vs. Predicted (with $\pm 2\text{ SD}$ bounds), Normal Q-Q plot of residuals, and the evolutionary convergence curve.
+
+```{r plot-diagnostics}
+plot(fit, X = X, y = y, main_prefix = "gpDMI Fit")
+```
+
+Calling `plot(fit)` without `X` and `y` displays only the evolutionary convergence curve. For arbitrary predicted vectors (such as out-of-fold CV predictions), call `plot_dmi_diagnostics(y_true, y_pred)` directly.
+
+## 4. Empirical Bayes Breed Encoding (`encode_breed_eb`, `apply_breed_eb`)
+
+To incorporate categorical breed information without creating sparse dummy variables, pass the `breed` vector directly to `gp_fit()`. Internally, `encode_breed_eb()` shrinks each breed's mean DMI toward the grand mean using an automatically estimated variance-component smoothing weight `m` (or a user-specified `breed_m`). Unseen breeds at prediction time automatically fall back to the training grand mean.
+
+```{r breed-encoding}
+# Standalone inspection of Empirical Bayes breed encoding
+eb <- encode_breed_eb(df$breed, y)
+cat("Estimated shrinkage parameter m:", round(eb$m, 2), "\n")
+head(sort(round(eb$eb_map, 1), decreasing = TRUE))
+
+# Fitting gp_fit with breed encoding enabled
+fit_breed <- gp_fit(
+  X         = X,
+  y         = y,
+  breed     = df$breed,
+  pop_size  = 150L,
+  n_gen     = 60L,
+  n_genes   = 3L,
+  max_depth = 2L,
+  parsimony = 1.5,
+  lambda    = 10.0,
+  n_threads = 4L,
+  seed      = 2026L
+)
+print(fit_breed)
+
+# Predict on new data including an unseen breed (falls back to grand mean)
+preds_breed <- predict(fit_breed, newdata = X[1:3, ],
+                       breed = c(df$breed[1], df$breed[2], "UnknownBreed"))
+round(preds_breed, 1)
+```
+
+## 5. Study-Grouped Cross-Validation (`cv_gp_dmi`)
+
+In meta-analytic datasets, multiple treatments from the same study share common management and experimental conditions. Splitting randomly at the row level leaks study-level information into the test fold. `cv_gp_dmi()` enforces **Group K-Fold cross-validation** via the `groups` argument so all observations from a given `refID` stay together.
+
+```{r grouped-cv}
+cv_res <- cv_gp_dmi(
+  X         = X,
+  y         = y,
+  groups    = groups,
+  k         = 5L,
+  pop_size  = 150L,
+  n_gen     = 60L,
+  n_genes   = 3L,
+  max_depth = 2L,
+  parsimony = 1.5,
+  lambda    = 10.0,
+  n_threads = 4L,
+  seed      = 2026L
+)
+
+round(cv_res$metrics, 4)
+```
+
+Out-of-fold predictions (`cv_res$oof_pred`) can be passed directly to `plot_dmi_diagnostics()` to inspect generalization behavior:
+
+```{r plot-cv-oof, fig.height = 3.2}
+plot_dmi_diagnostics(y, cv_res$oof_pred, main_prefix = "5-Fold Group CV")
+```
+
+## 6. Multi-Model Benchmarking (`benchmark_dmi_models`)
+
+`benchmark_dmi_models()` evaluates `gpDMI` alongside classical animal nutrition equations (`CE1`–`CE5`, `FMLR`, `SMLR`) and installed machine learning packages (`PLS`, `CART`, `MARS`, study-grouped tuned `SVR`, `RF`, `XGBoost`) on identical repeated study-grouped splits, recording both predictive metrics (`Mean ± SD`), cumulative and per-fold runtimes, and paired Wilcoxon signed-rank test $p$-values.
+
+For vignette build speed, the example below runs `r=2L` repeats with a compact GP configuration; for publication-grade benchmarks, use the default `k = 5L, r = 30L`.
+
+```{r benchmark-demo}
+h_formulas_proactive <- list(
+  CE1  = DMI ~ ibw,
+  CE2  = DMI ~ ibw075,
+  CE3  = DMI ~ ibw + adg,
+  CE4  = DMI ~ ibw075 + adg,
+  CE5  = DMI ~ ibw + adg + con_level,
+  FMLR = DMI ~ .
+)
+
+bench <- benchmark_dmi_models(
+  X          = X,
+  y          = y,
+  groups     = groups,
+  k          = 5L,
+  r          = 2L,
+  seed       = 2026L,
+  h_formulas = h_formulas_proactive,
+  verbose    = FALSE,
+  pop_size   = 100L,
+  n_gen      = 40L,
+  n_genes    = 3L,
+  max_depth  = 2L,
+  parsimony  = 1.5,
+  lambda     = 10.0,
+  n_threads  = 4L
+)
+
+knitr::kable(bench$summary, caption = "Quick 5-Fold x 2-Repeat Study-Grouped Benchmark Summary")
+```
+
+## Summary of Exported Functions
+
+| Function | Description |
+| :--- | :--- |
+| `gp_fit()` | Fit a Ridge-regularized Multi-Gene Genetic Programming symbolic model |
+| `predict.gp_dmi()` | Generate DMI predictions from a fitted `gp_dmi` model |
+| `print.gp_dmi()` | Print training RMSE, Ridge $\lambda$, and the evolved symbolic equation |
+| `plot.gp_dmi()` | Render diagnostic plots and/or evolutionary convergence curve |
+| `plot_dmi_diagnostics()` | Standalone 3- or 4-panel Observed/Predicted, Residual, and Q-Q plot |
+| `calc_metrics()` | Compute $R^2$, RMSE, MAE, and Lin's Concordance Correlation Coefficient |
+| `encode_breed_eb()` | Fit Empirical Bayes shrinkage encoder for categorical breed labels |
+| `apply_breed_eb()` | Apply a fitted `breed_eb_encoder` to new breed labels |
+| `cv_gp_dmi()` | Perform study-grouped K-Fold cross-validation for `gp_fit()` |
+| `benchmark_dmi_models()` | Repeated study-grouped benchmark with runtime profiling and Wilcoxon tests |

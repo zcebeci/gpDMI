@@ -1,0 +1,20 @@
+useDynLib(gpDMI, .registration = TRUE)
+
+importFrom(MASS, stepAIC)
+importFrom(utils, packageVersion)
+importFrom(grDevices, rgb)
+importFrom(graphics, abline, grid, legend, par, plot)
+importFrom(stats, as.formula, coef, cov, formula, lm, predict,
+           qqline, qqnorm, runif, sd, setNames, var, wilcox.test)
+
+export(gp_fit)
+export(cv_gp_dmi)
+export(calc_metrics)
+export(encode_breed_eb)
+export(apply_breed_eb)
+export(plot_dmi_diagnostics)
+export(benchmark_dmi_models)
+
+S3method(predict, gp_dmi)
+S3method(print, gp_dmi)
+S3method(plot, gp_dmi)

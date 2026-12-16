@@ -1,0 +1,34 @@
+Package: gpDMI
+Type: Package
+Title: Multi-Gene Genetic Programming for Dry Matter Intake Prediction
+Version: 0.1.0
+Authors@R: c(
+    person("Zeynel", "Cebeci", email = "cebeciz@gmail.com", role = c("aut", "cre")),
+    person("Ugur", "Serbester", role = "aut")
+  )
+Description: Implements ridge-regularized Multi-Gene Genetic Programming (MGGP)
+    following Hoerl and Kennard (1970) <doi:10.1080/00401706.1970.10488634>
+    with a 'C++', 'LAPACK' Singular Value Decomposition (SVD) least-squares,
+    and 'OpenMP' parallel backend for symbolic Dry Matter Intake (DMI) modeling
+    in animal nutrition. Features Analytic Quotient (AQ) division as in
+    Ni et al. (2013) <doi:10.1109/TEVC.2012.2195319>, sub-tree crossover,
+    Empirical Bayes (EB) breed encoding, balanced study-grouped k-fold
+    cross-validation, and diagnostic plots. Provides multi-model benchmarking
+    with runtime profiling across six Genetic Programming (GP) fitness criteria
+    including Generalized Cross-Validation (GCV) by Craven and Wahba (1979)
+    <doi:10.1007/BF01404567>, five classical empirical equations, Full Multiple
+    Linear Regression (FMLR), Stepwise Multiple Linear Regression (SMLR),
+    Partial Least Squares (PLS), Classification and Regression Trees (CART),
+    Multivariate Adaptive Regression Splines (MARS) by Friedman (1991)
+    <doi:10.1214/aos/1176347963>, Random Forest (RF) by Breiman (2001)
+    <doi:10.1023/A:1010933404324>, study-grouped tuned Support Vector
+    Regression (SVR) as in Smola and Schölkopf (2004)
+    <doi:10.1023/B:STCO.0000035301.49549.88>, and Extreme Gradient Boosting
+    (XGB) by Chen and Guestrin (2016) <doi:10.1145/2939672.2939785>.
+License: GPL (>= 3)
+Encoding: UTF-8
+Imports: stats, graphics, grDevices, utils, MASS
+Suggests: readxl, earth, e1071, ranger, randomForest, xgboost, rpart, pls,
+    knitr, rmarkdown, flextable, ggplot2, GGally, corrplot, dplyr, tidyr
+VignetteBuilder: knitr
+NeedsCompilation: yes
